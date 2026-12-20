@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: edge-journal-api
+    runtime: node
+    plan: free
+    # IMPORTANT: Keep rootDir blank (repo root) so backend can import ../shared/financeEngine.js
+    buildCommand: npm --prefix backend install
+    startCommand: npm --prefix backend start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: STORAGE_MODE
+        value: supabase
+      - key: FRONTEND_ORIGIN
+        sync: false # Set to your Vercel URL, e.g. https://edge-journal.vercel.app
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false

@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { apiRequest, getStoredToken, setStoredToken, clearStoredSession } from '../services/api.js';
+import { apiRequest, apiUrl, getStoredToken, setStoredToken, clearStoredSession } from '../services/api.js';
 
 const AppContext = createContext(null);
 
@@ -51,7 +51,7 @@ export function AppProvider({ children }) {
     let active = true;
     (async () => {
       try {
-        const health = await fetch('/api/health').then((r) => r.json()).catch(() => null);
+        const health = await fetch(apiUrl('/api/health')).then((r) => r.json()).catch(() => null);
         if (active && health?.storage_mode) setStorageMode(health.storage_mode);
 
         const token = getStoredToken();

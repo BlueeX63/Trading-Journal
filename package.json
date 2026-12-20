@@ -4,6 +4,9 @@
   "private": true,
   "description": "EDGE JOURNAL — Premium personal SMC Forex trading journal",
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "test:finance": "node --test shared/financeEngine.test.js",
     "dev:backend": "npm --prefix backend run dev",

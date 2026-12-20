@@ -1,6 +1,16 @@
 const TOKEN_KEY = 'edge_journal_token';
 const REFRESH_KEY = 'edge_journal_refresh_token';
 
+// On Vercel production, set VITE_API_URL to your Render backend URL (e.g. https://edge-journal-api.onrender.com).
+// In local dev, leave it blank to use Vite's /api proxy.
+const API_BASE = String(import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+
+export function apiUrl(endpoint) {
+  if (/^https?:\/\//i.test(endpoint)) return endpoint;
+  const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  return `${API_BASE}${path}`;
+}
+
 export function getStoredToken() {
   try {
     return localStorage.getItem(TOKEN_KEY) || '';
@@ -47,7 +57,7 @@ async function tryRefreshSession() {
   if (!refreshToken) return null;
 
   if (!refreshInFlight) {
-    refreshInFlight = fetch('/api/auth/refresh', {
+    refreshInFlight = fetch(apiUrl('/api/auth/refresh'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: refreshToken }),
@@ -78,7 +88,7 @@ export async function apiRequest(endpoint, options = {}, _isRetry = false) {
     ...(options.headers || {}),
   };
 
-  const res = await fetch(endpoint, {
+  const res = await fetch(apiUrl(endpoint), {
     ...options,
     headers,
   });
@@ -118,13 +128,13 @@ export async function apiRequest(endpoint, options = {}, _isRetry = false) {
 
 export async function downloadFile(endpoint, filename) {
   const token = getStoredToken();
-  let res = await fetch(endpoint, {
+  let res = await fetch(apiUrl(endpoint), {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (res.status === 401) {
     const newToken = await tryRefreshSession();
     if (newToken) {
-      res = await fetch(endpoint, {
+      res = await fetch(apiUrl(endpoint), {
         headers: { Authorization: `Bearer ${newToken}` },
       });
     } else {
