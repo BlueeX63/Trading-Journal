@@ -1,0 +1,72 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    background-color: #0b0d10;
+    color: #f1f3f5;
+    font-family: 'Inter', 'Geist', system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  * {
+    border-color: #272d35;
+  }
+
+  /* Custom subtle dark scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0b0d10;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #272d35;
+    border-radius: 2px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3a424d;
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.font-fin {
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* Precision hairline input style */
+.ej-input {
+  @apply w-full bg-surface border border-line rounded-xs px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-muted/60 focus:outline-none focus:border-gold/70 transition-colors;
+}
+
+.ej-select {
+  @apply w-full bg-surface border border-line rounded-xs px-2.5 py-1.5 text-[12.5px] text-ink focus:outline-none focus:border-gold/70 transition-colors;
+}
+
+.ej-label {
+  @apply block text-[11px] font-medium uppercase tracking-[0.06em] text-muted mb-1;
+}
+
+.ej-btn-primary {
+  @apply inline-flex items-center justify-center gap-1.5 bg-gold text-[#0B0D10] font-medium text-[12px] px-3 py-1.5 rounded-xs hover:bg-[#e0bb84] active:bg-[#c89e62] transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+.ej-btn-secondary {
+  @apply inline-flex items-center justify-center gap-1.5 bg-surface border border-line text-ink font-medium text-[12px] px-3 py-1.5 rounded-xs hover:bg-elevated hover:border-[#39414c] transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+.ej-btn-ghost {
+  @apply inline-flex items-center justify-center gap-1.5 text-muted text-[12px] px-2 py-1 rounded-xs hover:text-ink hover:bg-elevated transition-colors disabled:opacity-40;
+}
+
+.ej-btn-danger {
+  @apply inline-flex items-center justify-center gap-1.5 bg-loss/10 border border-loss/40 text-loss font-medium text-[12px] px-3 py-1.5 rounded-xs hover:bg-loss/20 transition-colors disabled:opacity-50;
+}
