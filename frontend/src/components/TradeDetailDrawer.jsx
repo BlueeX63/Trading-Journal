@@ -25,11 +25,33 @@ export default function TradeDetailDrawer({ trade, onClose, onDeleted, onUpdated
   const { settings, instrumentsMap, notify } = useApp();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [hydratedTrade, setHydratedTrade] = useState(trade);
   const [localScreenshots, setLocalScreenshots] = useState(trade?.screenshots || []);
+  const [shotsLoading, setShotsLoading] = useState(false);
 
   useEffect(() => {
+    setHydratedTrade(trade);
     setLocalScreenshots(trade?.screenshots || []);
     setConfirmDelete(false);
+    if (!trade?.id) return;
+
+    // If list query skipped signing screenshots for speed, lazily fetch full trade now
+    const needsHydrate = !Array.isArray(trade.screenshots) || trade.screenshots.length === 0;
+    if (!needsHydrate) return;
+
+    let active = true;
+    setShotsLoading(true);
+    apiRequest(`/api/trades/${trade.id}`)
+      .then((res) => {
+        if (!active || !res?.data) return;
+        setHydratedTrade(res.data);
+        setLocalScreenshots(res.data.screenshots || []);
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (active) setShotsLoading(false);
+      });
+    return () => { active = false; };
   }, [trade]);
 
   useEffect(() => {
@@ -372,6 +394,7 @@ export default function TradeDetailDrawer({ trade, onClose, onDeleted, onUpdated
           <section>
             <h3 className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-muted border-b border-line pb-1.5 mb-3">
               Chart Screenshots ({localScreenshots.length})
+              {shotsLoading && <span className="ml-2 text-gold font-mono normal-case">loading…</span>}
             </h3>
             <ScreenshotUploader
               tradeId={trade.id}

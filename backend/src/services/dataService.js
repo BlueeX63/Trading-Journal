@@ -9,7 +9,18 @@ import {
   breakdownBy,
   analyzePsychology,
 } from '../../../shared/financeEngine.js';
+import {
+  dataCache,
+  signedUrlCache,
+  userKey,
+  invalidateUserData,
+  invalidateUserTrades,
+} from '../utils/cache.js';
 import { AppError } from '../utils/errors.js';
+
+const META_TTL_MS = 60 * 1000;        // settings, accounts, instruments
+const ANALYTICS_TTL_MS = 30 * 1000;   // computed analytics & trade lists
+const SIGNED_URL_TTL_MS = 45 * 60 * 1000; // 45m cache for 60m Supabase signed URLs
 
 function buildInstrumentsMap(instrumentsList) {
   const map = {};
@@ -22,7 +33,76 @@ function buildInstrumentsMap(instrumentsList) {
   return map;
 }
 
+/**
+ * Batch-resolve Supabase signed URLs with in-memory caching.
+ * Replaces N×M individual roundtrips with at most ONE `createSignedUrls` call.
+ */
+async function resolveSignedScreenshotUrls(supabase, rawScreenshots) {
+  if (!rawScreenshots?.length) return [];
+  const missingPaths = [];
+  const uniqueMissing = new Set();
+
+  for (const s of rawScreenshots) {
+    if (!s?.storage_path) continue;
+    if (signedUrlCache.get(s.storage_path) === undefined && !uniqueMissing.has(s.storage_path)) {
+      uniqueMissing.add(s.storage_path);
+      missingPaths.push(s.storage_path);
+    }
+  }
+
+  if (missingPaths.length > 0) {
+    const { data: signedList } = await supabase.storage
+      .from('trade-screenshots')
+      .createSignedUrls(missingPaths, 3600);
+    if (Array.isArray(signedList)) {
+      for (const item of signedList) {
+        if (item?.path && item?.signedUrl) {
+          signedUrlCache.set(item.path, item.signedUrl, SIGNED_URL_TTL_MS);
+        }
+      }
+    }
+  }
+
+  return rawScreenshots.map((s) => ({
+    ...s,
+    url: signedUrlCache.get(s.storage_path) || null,
+  }));
+}
+
+async function hydrateSupabaseTradeRow(supabase, row, includeScreenshots = true) {
+  const rawShots = row.trade_screenshots || [];
+  const screenshots = includeScreenshots
+    ? await resolveSignedScreenshotUrls(supabase, rawShots)
+    : rawShots;
+  return {
+    ...row,
+    executions: row.trade_executions || [],
+    confluences: (row.trade_confluences || []).map((c) => c.label),
+    psychology_tags: (row.psychology_tags || []).map((p) => p.tag),
+    screenshots,
+  };
+}
+
+export async function getBootstrap(req) {
+  const [settings, accounts, instruments] = await Promise.all([
+    getUserSettings(req),
+    listAccounts(req),
+    listInstruments(req),
+  ]);
+  return {
+    user: req.user,
+    mode: config.storageMode,
+    settings,
+    accounts,
+    instruments,
+  };
+}
+
 export async function getUserSettings(req) {
+  const key = userKey(req.user.id, 'settings');
+  const cached = dataCache.get(key);
+  if (cached !== undefined) return cached;
+
   if (config.storageMode === 'supabase') {
     const { data, error } = await req.supabase
       .from('user_settings')
@@ -30,7 +110,7 @@ export async function getUserSettings(req) {
       .eq('user_id', req.user.id)
       .single();
     if (error && error.code !== 'PGRST116') throw new AppError(error.message, 400);
-    return data || {
+    const result = data || {
       user_id: req.user.id,
       account_currency: 'USD',
       starting_balance: 10000,
@@ -41,11 +121,12 @@ export async function getUserSettings(req) {
       date_format: 'yyyy-MM-dd',
       theme: 'obsidian',
     };
+    return dataCache.set(key, result, META_TTL_MS);
   }
   const db = readLocalDb();
   ensureUserDefaults(db, req.user);
   writeLocalDb(db);
-  return db.user_settings.find((s) => s.user_id === req.user.id);
+  return dataCache.set(key, db.user_settings.find((s) => s.user_id === req.user.id), META_TTL_MS);
 }
 
 export async function updateUserSettings(req, updates) {
@@ -57,6 +138,7 @@ export async function updateUserSettings(req, updates) {
       .select('*')
       .single();
     if (error) throw new AppError(error.message, 400);
+    invalidateUserData(req.user.id);
     return data;
   }
   const db = readLocalDb();
@@ -64,10 +146,15 @@ export async function updateUserSettings(req, updates) {
   const idx = db.user_settings.findIndex((s) => s.user_id === req.user.id);
   db.user_settings[idx] = { ...db.user_settings[idx], ...updates, updated_at: now };
   writeLocalDb(db);
+  invalidateUserData(req.user.id);
   return db.user_settings[idx];
 }
 
 export async function listAccounts(req) {
+  const key = userKey(req.user.id, 'accounts');
+  const cached = dataCache.get(key);
+  if (cached !== undefined) return cached;
+
   if (config.storageMode === 'supabase') {
     const { data, error } = await req.supabase
       .from('trading_accounts')
@@ -76,12 +163,12 @@ export async function listAccounts(req) {
       .order('is_default', { ascending: false })
       .order('created_at', { ascending: true });
     if (error) throw new AppError(error.message, 400);
-    return data || [];
+    return dataCache.set(key, data || [], META_TTL_MS);
   }
   const db = readLocalDb();
   ensureUserDefaults(db, req.user);
   writeLocalDb(db);
-  return db.trading_accounts.filter((a) => a.user_id === req.user.id);
+  return dataCache.set(key, db.trading_accounts.filter((a) => a.user_id === req.user.id), META_TTL_MS);
 }
 
 export async function createAccount(req, payload) {
@@ -96,6 +183,7 @@ export async function createAccount(req, payload) {
       .select('*')
       .single();
     if (error) throw new AppError(error.message, 400);
+    dataCache.delete(userKey(req.user.id, 'accounts'));
     return data;
   }
   const db = readLocalDb();
@@ -107,6 +195,7 @@ export async function createAccount(req, payload) {
   const record = { id: uid(), user_id: req.user.id, is_archived: false, ...payload, created_at: now, updated_at: now };
   db.trading_accounts.push(record);
   writeLocalDb(db);
+  dataCache.delete(userKey(req.user.id, 'accounts'));
   return record;
 }
 
@@ -124,6 +213,7 @@ export async function updateAccount(req, id, payload) {
       .select('*')
       .single();
     if (error) throw new AppError(error.message, 404);
+    dataCache.delete(userKey(req.user.id, 'accounts'));
     return data;
   }
   const db = readLocalDb();
@@ -136,6 +226,7 @@ export async function updateAccount(req, id, payload) {
   }
   db.trading_accounts[idx] = { ...db.trading_accounts[idx], ...payload, updated_at: now };
   writeLocalDb(db);
+  dataCache.delete(userKey(req.user.id, 'accounts'));
   return db.trading_accounts[idx];
 }
 
@@ -147,6 +238,7 @@ export async function deleteAccount(req, id) {
       .eq('id', id)
       .eq('user_id', req.user.id);
     if (error) throw new AppError(error.message, 400);
+    dataCache.delete(userKey(req.user.id, 'accounts'));
     return { deleted: true };
   }
   const db = readLocalDb();
@@ -154,10 +246,15 @@ export async function deleteAccount(req, id) {
   db.trading_accounts = db.trading_accounts.filter((a) => !(a.id === id && a.user_id === req.user.id));
   if (db.trading_accounts.length === before) throw new AppError('Trading account not found', 404);
   writeLocalDb(db);
+  dataCache.delete(userKey(req.user.id, 'accounts'));
   return { deleted: true };
 }
 
 export async function listInstruments(req) {
+  const key = userKey(req.user.id, 'instruments');
+  const cached = dataCache.get(key);
+  if (cached !== undefined) return cached;
+
   if (config.storageMode === 'supabase') {
     const { data, error } = await req.supabase
       .from('instruments')
@@ -165,14 +262,18 @@ export async function listInstruments(req) {
       .eq('user_id', req.user.id)
       .order('symbol', { ascending: true });
     if (error) throw new AppError(error.message, 400);
-    return data?.length ? data : DEFAULT_INSTRUMENTS.map((d) => ({ ...d, id: d.symbol, is_system_default: true }));
+    const result = data?.length
+      ? data
+      : DEFAULT_INSTRUMENTS.map((d) => ({ ...d, id: d.symbol, is_system_default: true }));
+    return dataCache.set(key, result, META_TTL_MS);
   }
   const db = readLocalDb();
   ensureUserDefaults(db, req.user);
   writeLocalDb(db);
-  return db.instruments
+  const result = db.instruments
     .filter((i) => i.user_id === req.user.id)
     .sort((a, b) => a.symbol.localeCompare(b.symbol));
+  return dataCache.set(key, result, META_TTL_MS);
 }
 
 export async function upsertInstrument(req, payload, id = null) {
@@ -187,6 +288,7 @@ export async function upsertInstrument(req, payload, id = null) {
         .select('*')
         .single();
       if (error) throw new AppError(error.message, 400);
+      invalidateUserData(req.user.id);
       return data;
     }
     const { data, error } = await req.supabase
@@ -195,6 +297,7 @@ export async function upsertInstrument(req, payload, id = null) {
       .select('*')
       .single();
     if (error) throw new AppError(error.message, 400);
+    invalidateUserData(req.user.id);
     return data;
   }
   const db = readLocalDb();
@@ -204,6 +307,7 @@ export async function upsertInstrument(req, payload, id = null) {
     if (idx === -1) throw new AppError('Instrument not found', 404);
     db.instruments[idx] = { ...db.instruments[idx], ...payload, updated_at: now };
     writeLocalDb(db);
+    invalidateUserData(req.user.id);
     return db.instruments[idx];
   }
   const existingIdx = db.instruments.findIndex(
@@ -212,11 +316,13 @@ export async function upsertInstrument(req, payload, id = null) {
   if (existingIdx !== -1) {
     db.instruments[existingIdx] = { ...db.instruments[existingIdx], ...payload, updated_at: now };
     writeLocalDb(db);
+    invalidateUserData(req.user.id);
     return db.instruments[existingIdx];
   }
   const record = { id: uid(), user_id: req.user.id, ...payload, created_at: now, updated_at: now };
   db.instruments.push(record);
   writeLocalDb(db);
+  invalidateUserData(req.user.id);
   return record;
 }
 
@@ -224,6 +330,7 @@ export async function deleteInstrument(req, id) {
   if (config.storageMode === 'supabase') {
     const { error } = await req.supabase.from('instruments').delete().eq('id', id).eq('user_id', req.user.id);
     if (error) throw new AppError(error.message, 400);
+    invalidateUserData(req.user.id);
     return { deleted: true };
   }
   const db = readLocalDb();
@@ -231,6 +338,7 @@ export async function deleteInstrument(req, id) {
   db.instruments = db.instruments.filter((i) => !(i.id === id && i.user_id === req.user.id));
   if (db.instruments.length === before) throw new AppError('Instrument not found', 404);
   writeLocalDb(db);
+  invalidateUserData(req.user.id);
   return { deleted: true };
 }
 
@@ -253,55 +361,103 @@ function attachLocalRelations(db, trade, accessToken) {
   return { ...trade, executions, confluences, psychology_tags, screenshots };
 }
 
-export async function listRawTrades(req, filters = {}) {
-  const instruments = await listInstruments(req);
-  const instrumentsMap = buildInstrumentsMap(instruments);
+function normalizeTradeFiltersKey(filters, includeScreenshots) {
+  return JSON.stringify({
+    from: filters.from || '',
+    to: filters.to || '',
+    instrument: filters.instrument || '',
+    session: filters.session || '',
+    setup: filters.setup || '',
+    status: filters.status || '',
+    result: filters.result || '',
+    direction: filters.direction || '',
+    account_id: filters.account_id || '',
+    search: filters.search || '',
+    sortBy: filters.sortBy || 'trade_date',
+    sortDir: filters.sortDir || 'desc',
+    shots: includeScreenshots ? 1 : 0,
+  });
+}
+
+export async function listRawTrades(req, filters = {}, options = {}) {
+  const includeScreenshots = options.includeScreenshots !== false;
+  const cacheKey = userKey(req.user.id, `trades:${normalizeTradeFiltersKey(filters, includeScreenshots)}`);
+  const cached = dataCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   let hydrated = [];
+  let instruments = [];
 
   if (config.storageMode === 'supabase') {
-    const { data, error } = await req.supabase
+    const selectCols = includeScreenshots
+      ? `*, trade_executions(*), trade_confluences(label), psychology_tags(tag), trade_screenshots(*)`
+      : `*, trade_executions(*), trade_confluences(label), psychology_tags(tag)`;
+
+    // Push equality and range filters directly into PostgreSQL!
+    let query = req.supabase
       .from('trades')
-      .select(`
-        *,
-        trade_executions(*),
-        trade_confluences(label),
-        psychology_tags(tag),
-        trade_screenshots(*)
-      `)
-      .eq('user_id', req.user.id)
+      .select(selectCols)
+      .eq('user_id', req.user.id);
+
+    if (filters.from) query = query.gte('trade_date', String(filters.from));
+    if (filters.to) query = query.lte('trade_date', String(filters.to));
+    if (filters.instrument && filters.instrument !== 'all') {
+      query = query.eq('instrument', String(filters.instrument).toUpperCase());
+    }
+    if (filters.session && filters.session !== 'all') {
+      query = query.eq('session', String(filters.session));
+    }
+    if (filters.status && filters.status !== 'all') {
+      query = query.eq('status', String(filters.status));
+    }
+    if (filters.direction && filters.direction !== 'all') {
+      query = query.eq('direction', String(filters.direction));
+    }
+    if (filters.account_id && filters.account_id !== 'all') {
+      query = query.eq('account_id', String(filters.account_id));
+    }
+
+    query = query
       .order('trade_date', { ascending: false })
       .order('created_at', { ascending: false });
-    if (error) throw new AppError(error.message, 400);
 
-    hydrated = await Promise.all(
-      (data || []).map(async (row) => {
-        const screenshots = await Promise.all(
-          (row.trade_screenshots || []).map(async (s) => {
-            const { data: signed } = await req.supabase.storage
-              .from('trade-screenshots')
-              .createSignedUrl(s.storage_path, 3600);
-            return { ...s, url: signed?.signedUrl || null };
-          })
-        );
-        return {
-          ...row,
-          executions: row.trade_executions || [],
-          confluences: (row.trade_confluences || []).map((c) => c.label),
-          psychology_tags: (row.psychology_tags || []).map((p) => p.tag),
-          screenshots,
-        };
-      })
-    );
+    // Run instruments & trades query IN PARALLEL
+    const [instList, tradesRes] = await Promise.all([listInstruments(req), query]);
+    instruments = instList;
+    if (tradesRes.error) throw new AppError(tradesRes.error.message, 400);
+    const rows = tradesRes.data || [];
+
+    // Sign ALL screenshot paths in ONE single batched request instead of N×M requests!
+    let urlMap = new Map();
+    if (includeScreenshots) {
+      const allShots = rows.flatMap((r) => r.trade_screenshots || []);
+      const resolved = await resolveSignedScreenshotUrls(req.supabase, allShots);
+      for (const s of resolved) {
+        urlMap.set(s.id, s.url);
+      }
+    }
+
+    hydrated = rows.map((row) => ({
+      ...row,
+      executions: row.trade_executions || [],
+      confluences: (row.trade_confluences || []).map((c) => c.label),
+      psychology_tags: (row.psychology_tags || []).map((p) => p.tag),
+      screenshots: includeScreenshots
+        ? (row.trade_screenshots || []).map((s) => ({ ...s, url: urlMap.get(s.id) || null }))
+        : [],
+    }));
   } else {
+    instruments = await listInstruments(req);
     const db = readLocalDb();
     hydrated = db.trades
       .filter((t) => t.user_id === req.user.id)
       .map((t) => attachLocalRelations(db, t, req.accessToken));
   }
 
+  const instrumentsMap = buildInstrumentsMap(instruments);
   let enriched = hydrated.map((t) => enrichTrade(t, instrumentsMap));
 
-  // Apply filters
+  // Apply remaining filters (needed for local mode + computed fields like `result`)
   if (filters.from) {
     enriched = enriched.filter((t) => String(t.trade_date) >= String(filters.from));
   }
@@ -370,19 +526,58 @@ export async function listRawTrades(req, filters = {}) {
     return String(va).localeCompare(String(vb)) * sortDir;
   });
 
-  return enriched;
+  return dataCache.set(cacheKey, enriched, ANALYTICS_TTL_MS);
 }
 
+/**
+ * Fetch a SINGLE trade directly by ID (no full-table scan!).
+ */
 export async function getTradeById(req, id) {
-  const all = await listRawTrades(req);
-  const found = all.find((t) => t.id === id);
-  if (!found) throw new AppError('Trade not found', 404);
-  return found;
+  if (config.storageMode === 'supabase') {
+    const [instruments, tradeRes] = await Promise.all([
+      listInstruments(req),
+      req.supabase
+        .from('trades')
+        .select(`*, trade_executions(*), trade_confluences(label), psychology_tags(tag), trade_screenshots(*)`)
+        .eq('id', id)
+        .eq('user_id', req.user.id)
+        .single(),
+    ]);
+    if (tradeRes.error || !tradeRes.data) {
+      throw new AppError('Trade not found', 404);
+    }
+    const hydrated = await hydrateSupabaseTradeRow(req.supabase, tradeRes.data, true);
+    return enrichTrade(hydrated, buildInstrumentsMap(instruments));
+  }
+
+  const instruments = await listInstruments(req);
+  const db = readLocalDb();
+  const row = db.trades.find((t) => t.id === id && t.user_id === req.user.id);
+  if (!row) throw new AppError('Trade not found', 404);
+  return enrichTrade(attachLocalRelations(db, row, req.accessToken), buildInstrumentsMap(instruments));
 }
 
-export async function createTrade(req, payload) {
+async function verifyTradeOwnership(req, tradeId) {
+  if (config.storageMode === 'supabase') {
+    const { data, error } = await req.supabase
+      .from('trades')
+      .select('id')
+      .eq('id', tradeId)
+      .eq('user_id', req.user.id)
+      .single();
+    if (error || !data) throw new AppError('Trade not found', 404);
+    return;
+  }
+  const db = readLocalDb();
+  if (!db.trades.some((t) => t.id === tradeId && t.user_id === req.user.id)) {
+    throw new AppError('Trade not found', 404);
+  }
+}
+
+export async function createTrade(req, payload, options = {}) {
   const { executions = [], confluences = [], psychology_tags = [], ...tradeFields } = payload;
   const now = new Date().toISOString();
+  const skipHydrate = Boolean(options.skipHydrate);
 
   if (config.storageMode === 'supabase') {
     const { data: tradeId, error } = await req.supabase.rpc('upsert_trade_bundle', {
@@ -392,7 +587,6 @@ export async function createTrade(req, payload) {
       p_psychology_tags: psychology_tags,
     });
     if (error) throw new AppError(error.message, 400);
-    // Ensure is_demo flag is persisted even if RPC migration predates is_demo column mapping
     if (payload.is_demo) {
       await req.supabase
         .from('trades')
@@ -400,6 +594,8 @@ export async function createTrade(req, payload) {
         .eq('id', tradeId)
         .eq('user_id', req.user.id);
     }
+    invalidateUserTrades(req.user.id);
+    if (skipHydrate) return { id: tradeId };
     return getTradeById(req, tradeId);
   }
 
@@ -440,6 +636,8 @@ export async function createTrade(req, payload) {
   }
 
   writeLocalDb(db);
+  invalidateUserTrades(req.user.id);
+  if (skipHydrate) return { id: tradeId };
   return getTradeById(req, tradeId);
 }
 
@@ -455,6 +653,7 @@ export async function updateTrade(req, id, payload) {
       p_psychology_tags: psychology_tags,
     });
     if (error) throw new AppError(error.message, 400);
+    invalidateUserTrades(req.user.id);
     return getTradeById(req, tradeId);
   }
 
@@ -493,6 +692,7 @@ export async function updateTrade(req, id, payload) {
   }
 
   writeLocalDb(db);
+  invalidateUserTrades(req.user.id);
   return getTradeById(req, id);
 }
 
@@ -504,10 +704,13 @@ export async function deleteTrade(req, id) {
       .eq('trade_id', id)
       .eq('user_id', req.user.id);
     if (shots?.length) {
-      await req.supabase.storage.from('trade-screenshots').remove(shots.map((s) => s.storage_path));
+      const paths = shots.map((s) => s.storage_path);
+      paths.forEach((p) => signedUrlCache.delete(p));
+      await req.supabase.storage.from('trade-screenshots').remove(paths);
     }
     const { error } = await req.supabase.from('trades').delete().eq('id', id).eq('user_id', req.user.id);
     if (error) throw new AppError(error.message, 400);
+    invalidateUserTrades(req.user.id);
     return { deleted: true };
   }
 
@@ -527,11 +730,13 @@ export async function deleteTrade(req, id) {
   db.psychology_tags = db.psychology_tags.filter((p) => p.trade_id !== id);
   db.trade_screenshots = db.trade_screenshots.filter((s) => s.trade_id !== id);
   writeLocalDb(db);
+  invalidateUserTrades(req.user.id);
   return { deleted: true };
 }
 
 export async function saveScreenshot(req, tradeId, file, category = 'entry', caption = null, replaceId = null) {
-  await getTradeById(req, tradeId);
+  // Lightweight ownership check instead of loading all trades!
+  await verifyTradeOwnership(req, tradeId);
   const ext = path.extname(file.originalname || '.png').toLowerCase() || '.png';
   const safeName = `${uid()}${ext}`;
   const storagePath = `${req.user.id}/${tradeId}/${safeName}`;
@@ -551,6 +756,7 @@ export async function saveScreenshot(req, tradeId, file, category = 'entry', cap
         .eq('user_id', req.user.id)
         .single();
       if (old?.storage_path) {
+        signedUrlCache.delete(old.storage_path);
         await req.supabase.storage.from('trade-screenshots').remove([old.storage_path]);
       }
       const { data, error } = await req.supabase
@@ -570,6 +776,8 @@ export async function saveScreenshot(req, tradeId, file, category = 'entry', cap
         .single();
       if (error) throw new AppError(error.message, 400);
       const { data: signed } = await req.supabase.storage.from('trade-screenshots').createSignedUrl(storagePath, 3600);
+      if (signed?.signedUrl) signedUrlCache.set(storagePath, signed.signedUrl, SIGNED_URL_TTL_MS);
+      invalidateUserTrades(req.user.id);
       return { ...data, url: signed?.signedUrl || null };
     }
 
@@ -589,6 +797,8 @@ export async function saveScreenshot(req, tradeId, file, category = 'entry', cap
       .single();
     if (error) throw new AppError(error.message, 400);
     const { data: signed } = await req.supabase.storage.from('trade-screenshots').createSignedUrl(storagePath, 3600);
+    if (signed?.signedUrl) signedUrlCache.set(storagePath, signed.signedUrl, SIGNED_URL_TTL_MS);
+    invalidateUserTrades(req.user.id);
     return { ...data, url: signed?.signedUrl || null };
   }
 
@@ -634,6 +844,7 @@ export async function saveScreenshot(req, tradeId, file, category = 'entry', cap
     db.trade_screenshots.push(record);
   }
   writeLocalDb(db);
+  invalidateUserTrades(req.user.id);
   return {
     ...record,
     url: `/api/trades/${tradeId}/screenshots/${record.id}/file?token=${encodeURIComponent(req.accessToken)}`,
@@ -650,8 +861,10 @@ export async function deleteScreenshot(req, tradeId, screenshotId) {
       .eq('user_id', req.user.id)
       .single();
     if (!old) throw new AppError('Screenshot not found', 404);
+    signedUrlCache.delete(old.storage_path);
     await req.supabase.storage.from('trade-screenshots').remove([old.storage_path]);
     await req.supabase.from('trade_screenshots').delete().eq('id', screenshotId).eq('user_id', req.user.id);
+    invalidateUserTrades(req.user.id);
     return { deleted: true };
   }
   const db = readLocalDb();
@@ -663,6 +876,7 @@ export async function deleteScreenshot(req, tradeId, screenshotId) {
   if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
   db.trade_screenshots = db.trade_screenshots.filter((s) => s.id !== screenshotId);
   writeLocalDb(db);
+  invalidateUserTrades(req.user.id);
   return { deleted: true };
 }
 
@@ -678,8 +892,16 @@ export function getLocalScreenshotFile(req, tradeId, screenshotId) {
 }
 
 export async function getAnalytics(req, filters = {}) {
-  const settings = await getUserSettings(req);
-  const trades = await listRawTrades(req, filters);
+  const cacheKey = userKey(req.user.id, `analytics:${JSON.stringify(filters)}`);
+  const cached = dataCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  // Fetch settings and trades (WITHOUT signing screenshot URLs!) IN PARALLEL
+  const [settings, trades] = await Promise.all([
+    getUserSettings(req),
+    listRawTrades(req, filters, { includeScreenshots: false }),
+  ]);
+
   const startingBalance = settings?.starting_balance ?? 10000;
   const summary = calculatePortfolioStats(trades, startingBalance);
 
@@ -706,7 +928,7 @@ export async function getAnalytics(req, filters = {}) {
   const psychology = analyzePsychology(trades, 3);
   const hasDemoTrades = trades.some((t) => t.is_demo);
 
-  return {
+  const result = {
     summary,
     breakdowns: {
       instrument: byInstrument,
@@ -724,6 +946,8 @@ export async function getAnalytics(req, filters = {}) {
     recent_trades: trades.slice(0, 5),
     has_demo_trades: hasDemoTrades,
   };
+
+  return dataCache.set(cacheKey, result, ANALYTICS_TTL_MS);
 }
 
 export function buildPeriodReviewSummary(trades, startingBalance = 10000) {
@@ -769,8 +993,10 @@ export async function listReviews(req, kind = 'weekly') {
 }
 
 export async function upsertWeeklyReview(req, weekStart, weekEnd, isoWeek, reflection) {
-  const settings = await getUserSettings(req);
-  const trades = await listRawTrades(req, { from: weekStart, to: weekEnd });
+  const [settings, trades] = await Promise.all([
+    getUserSettings(req),
+    listRawTrades(req, { from: weekStart, to: weekEnd }, { includeScreenshots: false }),
+  ]);
   const statsSnapshot = buildPeriodReviewSummary(trades, settings?.starting_balance ?? 10000);
   const now = new Date().toISOString();
 
@@ -823,12 +1049,14 @@ export async function upsertWeeklyReview(req, weekStart, weekEnd, isoWeek, refle
 }
 
 export async function upsertMonthlyReview(req, monthKey, reflection) {
-  const settings = await getUserSettings(req);
   const [y, m] = monthKey.split('-').map(Number);
   const from = `${monthKey}-01`;
   const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const to = `${monthKey}-${String(lastDay).padStart(2, '0')}`;
-  const trades = await listRawTrades(req, { from, to });
+  const [settings, trades] = await Promise.all([
+    getUserSettings(req),
+    listRawTrades(req, { from, to }, { includeScreenshots: false }),
+  ]);
   const statsSnapshot = buildPeriodReviewSummary(trades, settings?.starting_balance ?? 10000);
   const now = new Date().toISOString();
 
@@ -874,6 +1102,21 @@ export async function upsertMonthlyReview(req, monthKey, reflection) {
   return record;
 }
 
+export async function hasDemoTrades(req) {
+  if (config.storageMode === 'supabase') {
+    const { data, error } = await req.supabase
+      .from('trades')
+      .select('id')
+      .eq('user_id', req.user.id)
+      .eq('is_demo', true)
+      .limit(1);
+    if (error) throw new AppError(error.message, 400);
+    return Boolean(data?.length);
+  }
+  const db = readLocalDb();
+  return db.trades.some((t) => t.user_id === req.user.id && t.is_demo);
+}
+
 export async function clearDemoTrades(req) {
   if (config.storageMode === 'supabase') {
     const { error } = await req.supabase
@@ -882,6 +1125,7 @@ export async function clearDemoTrades(req) {
       .eq('user_id', req.user.id)
       .eq('is_demo', true);
     if (error) throw new AppError(error.message, 400);
+    invalidateUserTrades(req.user.id);
     return { cleared: true };
   }
   const db = readLocalDb();
@@ -892,5 +1136,6 @@ export async function clearDemoTrades(req) {
   db.psychology_tags = db.psychology_tags.filter((p) => !demoIds.has(p.trade_id));
   db.trade_screenshots = db.trade_screenshots.filter((s) => !demoIds.has(s.trade_id));
   writeLocalDb(db);
+  invalidateUserTrades(req.user.id);
   return { cleared: true, removed_count: demoIds.size };
 }

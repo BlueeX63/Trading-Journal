@@ -45,7 +45,8 @@ router.get('/', asyncHandler(async (req, res) => {
     sortBy: req.query.sortBy,
     sortDir: req.query.sortDir,
   };
-  const trades = await listRawTrades(req, filters);
+  const includeScreenshots = req.query.includeScreenshots !== 'false';
+  const trades = await listRawTrades(req, filters, { includeScreenshots });
   const page = Math.max(1, Number(req.query.page || 1));
   const limit = Math.min(200, Math.max(1, Number(req.query.limit || 100)));
   const total = trades.length;

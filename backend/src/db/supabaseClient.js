@@ -1,11 +1,20 @@
 import { createClient } from '@supabase/supabase-js';
 import { config } from '../config/env.js';
 
+let publicClientSingleton = null;
+
+/**
+ * Shared singleton Supabase client for stateless auth calls (signup/login/getUser/refresh).
+ * Reusing the client preserves HTTP keep-alive connection pooling.
+ */
 export function getPublicSupabaseClient() {
   if (config.storageMode !== 'supabase') return null;
-  return createClient(config.supabaseUrl, config.supabaseAnonKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  if (!publicClientSingleton) {
+    publicClientSingleton = createClient(config.supabaseUrl, config.supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+  return publicClientSingleton;
 }
 
 /**

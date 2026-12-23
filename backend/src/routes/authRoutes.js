@@ -5,7 +5,7 @@ import { authSignupSchema, authLoginSchema } from '../validators/schemas.js';
 import { readLocalDb, writeLocalDb, ensureUserDefaults, uid } from '../db/localStore.js';
 import { hashPassword, verifyPassword, signToken } from '../utils/localAuth.js';
 import { getPublicSupabaseClient } from '../db/supabaseClient.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, evictAuthToken } from '../middleware/auth.js';
 
 const router = Router();
 
@@ -125,6 +125,9 @@ router.get('/me', requireAuth, asyncHandler(async (req, res) => {
 }));
 
 router.post('/logout', (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  evictAuthToken(token);
   return ok(res, { logged_out: true });
 });
 

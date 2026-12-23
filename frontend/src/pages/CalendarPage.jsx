@@ -11,7 +11,7 @@ import {
   isSameMonth,
 } from 'date-fns';
 import { ChevronLeft, ChevronRight, ArrowUpRight, ArrowDownRight } from 'lucide-react';
-import { apiRequest } from '../services/api.js';
+import { apiRequest, getCachedResponse } from '../services/api.js';
 import { useApp } from '../hooks/useApp.jsx';
 import TradeDetailDrawer from '../components/TradeDetailDrawer.jsx';
 import { formatCurrency, formatR, pnlColorClass } from '../utils/format.js';
@@ -34,9 +34,16 @@ export default function CalendarPage() {
   const toStr = format(monthEnd, 'yyyy-MM-dd');
 
   const loadMonth = useCallback(async () => {
-    setLoading(true);
+    const url = `/api/trades?from=${fromStr}&to=${toStr}&includeScreenshots=false`;
+    const cached = getCachedResponse(url);
+    if (cached?.data) {
+      setTrades(cached.data);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
-      const res = await apiRequest(`/api/trades?from=${fromStr}&to=${toStr}`);
+      const res = await apiRequest(url);
       setTrades(res.data || []);
     } catch (err) {
       notify(err.message || 'Failed to load calendar', 'error');

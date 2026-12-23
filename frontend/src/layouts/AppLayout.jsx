@@ -16,6 +16,24 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../hooks/useApp.jsx';
+import { prefetchEndpoint } from '../services/api.js';
+import { routePrefetchers } from '../App.jsx';
+import { getDateRangeBounds } from '../utils/format.js';
+
+function prefetchRoute(to) {
+  routePrefetchers[to]?.().catch(() => null);
+  if (to === '/') {
+    const { from, to: end } = getDateRangeBounds('90d');
+    const qs = new URLSearchParams();
+    if (from) qs.set('from', from);
+    if (end) qs.set('to', end);
+    prefetchEndpoint(`/api/analytics?${qs.toString()}`);
+  } else if (to === '/journal') {
+    prefetchEndpoint('/api/trades?includeScreenshots=false');
+  } else if (to === '/analytics' || to === '/psychology') {
+    prefetchEndpoint('/api/analytics?');
+  }
+}
 
 const NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
@@ -150,6 +168,8 @@ export default function AppLayout() {
             to={to}
             end={end}
             onClick={() => setMobileOpen(false)}
+            onMouseEnter={() => prefetchRoute(to)}
+            onFocus={() => prefetchRoute(to)}
             title={collapsed && !isMobile ? label : undefined}
             className={({ isActive }) =>
               `relative flex items-center gap-2.5 rounded-xs transition-colors text-[12.5px] font-medium ${

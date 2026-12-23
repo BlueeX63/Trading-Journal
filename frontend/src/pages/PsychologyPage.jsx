@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
-import { apiRequest } from '../services/api.js';
+import { apiRequest, getCachedResponse } from '../services/api.js';
 import { useApp } from '../hooks/useApp.jsx';
 import DateRangeControl from '../components/DateRangeControl.jsx';
 import EmptyState from '../components/EmptyState.jsx';
@@ -21,13 +21,20 @@ export default function PsychologyPage() {
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    const { from, to } = getDateRangeBounds(range);
+    const params = new URLSearchParams();
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    const url = `/api/analytics?${params.toString()}`;
+    const cached = getCachedResponse(url);
+    if (cached?.data?.psychology) {
+      setPsych(cached.data.psychology);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
-      const { from, to } = getDateRangeBounds(range);
-      const params = new URLSearchParams();
-      if (from) params.set('from', from);
-      if (to) params.set('to', to);
-      const res = await apiRequest(`/api/analytics?${params.toString()}`);
+      const res = await apiRequest(url);
       setPsych(res.data?.psychology || null);
     } catch (err) {
       notify(err.message || 'Failed to load psychology metrics', 'error');

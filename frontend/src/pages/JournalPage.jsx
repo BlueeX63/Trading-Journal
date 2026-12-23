@@ -19,7 +19,7 @@ import {
   ChevronRight,
   X,
 } from 'lucide-react';
-import { apiRequest } from '../services/api.js';
+import { apiRequest, getCachedResponse } from '../services/api.js';
 import { useApp } from '../hooks/useApp.jsx';
 import TradeDetailDrawer from '../components/TradeDetailDrawer.jsx';
 import EmptyState from '../components/EmptyState.jsx';
@@ -52,22 +52,38 @@ export default function JournalPage() {
     from: '',
     to: '',
   });
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
+  // Debounce search text to avoid firing an API request on every keystroke
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(filters.search), 200);
+    return () => clearTimeout(t);
+  }, [filters.search]);
 
   const loadTrades = useCallback(async () => {
-    setLoading(true);
+    const params = new URLSearchParams();
+    params.set('includeScreenshots', 'false');
+    Object.entries({ ...filters, search: debouncedSearch }).forEach(([k, v]) => {
+      if (v && v !== 'all') params.set(k, v);
+    });
+    const url = `/api/trades?${params.toString()}`;
+    const cached = getCachedResponse(url);
+    if (cached?.data) {
+      setTrades(cached.data);
+      setLoading(false);
+    } else if (trades.length === 0) {
+      setLoading(true);
+    }
     try {
-      const params = new URLSearchParams();
-      Object.entries(filters).forEach(([k, v]) => {
-        if (v && v !== 'all') params.set(k, v);
-      });
-      const res = await apiRequest(`/api/trades?${params.toString()}`);
+      const res = await apiRequest(url);
       setTrades(res.data || []);
     } catch (err) {
       notify(err.message || 'Failed to load trades', 'error');
     } finally {
       setLoading(false);
     }
-  }, [filters, notify]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters.instrument, filters.session, filters.setup, filters.result, filters.status, filters.from, filters.to, debouncedSearch, notify]);
 
   useEffect(() => {
     loadTrades();

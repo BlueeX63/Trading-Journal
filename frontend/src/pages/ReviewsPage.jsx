@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { format, startOfWeek, endOfWeek, subWeeks, addWeeks, subMonths, addMonths } from 'date-fns';
 import { ChevronLeft, ChevronRight, Save } from 'lucide-react';
-import { apiRequest } from '../services/api.js';
+import { apiRequest, getCachedResponse } from '../services/api.js';
 import { useApp } from '../hooks/useApp.jsx';
 import { formatCurrency, formatR, formatProfitFactor, pnlColorClass } from '../utils/format.js';
 
@@ -50,11 +50,17 @@ export default function ReviewsPage() {
   })();
 
   const loadData = useCallback(async () => {
-    setLoading(true);
+    const sumUrl = `/api/analytics/period-summary?from=${periodBounds.from}&to=${periodBounds.to}`;
+    const revUrl = `/api/reviews/${kind}`;
+    const cachedSum = getCachedResponse(sumUrl);
+    const cachedRev = getCachedResponse(revUrl);
+    if (cachedSum?.data) setSummary(cachedSum.data.summary || null);
+    if (cachedRev?.data) setSavedList(cachedRev.data);
+    setLoading(!(cachedSum?.data && cachedRev?.data));
     try {
       const [sumRes, revRes] = await Promise.all([
-        apiRequest(`/api/analytics/period-summary?from=${periodBounds.from}&to=${periodBounds.to}`),
-        apiRequest(`/api/reviews/${kind}`),
+        apiRequest(sumUrl),
+        apiRequest(revUrl),
       ]);
       setSummary(sumRes.data?.summary || null);
       const list = revRes.data || [];

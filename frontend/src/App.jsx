@@ -1,15 +1,37 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AppProvider, useApp } from './hooks/useApp.jsx';
 import AppLayout from './layouts/AppLayout.jsx';
-import AuthPage from './pages/AuthPage.jsx';
-import OverviewPage from './pages/OverviewPage.jsx';
-import JournalPage from './pages/JournalPage.jsx';
-import TradeFormPage from './pages/TradeFormPage.jsx';
-import CalendarPage from './pages/CalendarPage.jsx';
-import AnalyticsPage from './pages/AnalyticsPage.jsx';
-import PsychologyPage from './pages/PsychologyPage.jsx';
-import ReviewsPage from './pages/ReviewsPage.jsx';
-import SettingsPage from './pages/SettingsPage.jsx';
+
+// Route-level code splitting for fast initial load
+const AuthPage = lazy(() => import('./pages/AuthPage.jsx'));
+const OverviewPage = lazy(() => import('./pages/OverviewPage.jsx'));
+const JournalPage = lazy(() => import('./pages/JournalPage.jsx'));
+const TradeFormPage = lazy(() => import('./pages/TradeFormPage.jsx'));
+const CalendarPage = lazy(() => import('./pages/CalendarPage.jsx'));
+const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage.jsx'));
+const PsychologyPage = lazy(() => import('./pages/PsychologyPage.jsx'));
+const ReviewsPage = lazy(() => import('./pages/ReviewsPage.jsx'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage.jsx'));
+
+export const routePrefetchers = {
+  '/': () => import('./pages/OverviewPage.jsx'),
+  '/journal': () => import('./pages/JournalPage.jsx'),
+  '/new-trade': () => import('./pages/TradeFormPage.jsx'),
+  '/calendar': () => import('./pages/CalendarPage.jsx'),
+  '/analytics': () => import('./pages/AnalyticsPage.jsx'),
+  '/psychology': () => import('./pages/PsychologyPage.jsx'),
+  '/reviews': () => import('./pages/ReviewsPage.jsx'),
+  '/settings': () => import('./pages/SettingsPage.jsx'),
+};
+
+function RouteFallback() {
+  return (
+    <div className="py-20 flex items-center justify-center font-mono text-[11.5px] text-muted">
+      Loading view…
+    </div>
+  );
+}
 
 function ProtectedShell() {
   const { user, authLoading } = useApp();
@@ -28,28 +50,34 @@ function PublicAuthGate() {
   const { user, authLoading } = useApp();
   if (authLoading) return null;
   if (user) return <Navigate to="/" replace />;
-  return <AuthPage />;
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <AuthPage />
+    </Suspense>
+  );
 }
 
 export default function App() {
   return (
     <AppProvider>
       <BrowserRouter>
-        <Routes>
-          <Route path="/auth" element={<PublicAuthGate />} />
-          <Route element={<ProtectedShell />}>
-            <Route index element={<OverviewPage />} />
-            <Route path="/journal" element={<JournalPage />} />
-            <Route path="/new-trade" element={<TradeFormPage />} />
-            <Route path="/trades/:id/edit" element={<TradeFormPage />} />
-            <Route path="/calendar" element={<CalendarPage />} />
-            <Route path="/analytics" element={<AnalyticsPage />} />
-            <Route path="/psychology" element={<PsychologyPage />} />
-            <Route path="/reviews" element={<ReviewsPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-          </Route>
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            <Route path="/auth" element={<PublicAuthGate />} />
+            <Route element={<ProtectedShell />}>
+              <Route index element={<OverviewPage />} />
+              <Route path="/journal" element={<JournalPage />} />
+              <Route path="/new-trade" element={<TradeFormPage />} />
+              <Route path="/trades/:id/edit" element={<TradeFormPage />} />
+              <Route path="/calendar" element={<CalendarPage />} />
+              <Route path="/analytics" element={<AnalyticsPage />} />
+              <Route path="/psychology" element={<PsychologyPage />} />
+              <Route path="/reviews" element={<ReviewsPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </AppProvider>
   );

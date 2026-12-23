@@ -8,6 +8,7 @@ import {
   reviewSchema,
 } from '../validators/schemas.js';
 import {
+  getBootstrap,
   getUserSettings,
   updateUserSettings,
   listAccounts,
@@ -22,6 +23,7 @@ import {
   upsertMonthlyReview,
   listRawTrades,
   createTrade,
+  hasDemoTrades,
   clearDemoTrades,
 } from '../services/dataService.js';
 import { buildDemoTrades } from '../utils/demoSeed.js';
@@ -86,6 +88,11 @@ reviewRouter.put('/monthly/:monthKey', asyncHandler(async (req, res) => {
 export const utilityRouter = Router();
 utilityRouter.use(requireAuth);
 
+// Combined startup endpoint: eliminates 4 sequential roundtrips on app load
+utilityRouter.get('/bootstrap', asyncHandler(async (req, res) => {
+  return ok(res, await getBootstrap(req));
+}));
+
 utilityRouter.get('/export/json', asyncHandler(async (req, res) => {
   const [settings, accounts, instruments, trades, weeklyReviews, monthlyReviews] = await Promise.all([
     getUserSettings(req),
@@ -112,7 +119,7 @@ utilityRouter.get('/export/json', asyncHandler(async (req, res) => {
 }));
 
 utilityRouter.get('/export/csv', asyncHandler(async (req, res) => {
-  const trades = await listRawTrades(req);
+  const trades = await listRawTrades(req, {}, { includeScreenshots: false });
   const headers = [
     'trade_ref', 'trade_date', 'instrument', 'direction', 'session', 'status',
     'entry_model', 'htf_bias', 'entry_timeframe', 'entry_price', 'stop_loss', 'take_profit',
@@ -138,19 +145,23 @@ utilityRouter.get('/export/csv', asyncHandler(async (req, res) => {
 }));
 
 utilityRouter.post('/demo/load', asyncHandler(async (req, res) => {
-  const accounts = await listAccounts(req);
-  const settings = await getUserSettings(req);
-  const defaultAcc = accounts.find((a) => a.is_default) || accounts[0];
-  const existing = await listRawTrades(req);
-  if (existing.some((t) => t.is_demo)) {
+  const [accounts, settings, alreadyLoaded] = await Promise.all([
+    listAccounts(req),
+    getUserSettings(req),
+    hasDemoTrades(req),
+  ]);
+  if (alreadyLoaded) {
     throw new AppError('Demo dataset is already loaded. Clear it first before reloading.', 409);
   }
+  const defaultAcc = accounts.find((a) => a.is_default) || accounts[0];
   const demoTrades = buildDemoTrades(defaultAcc?.id || null, settings?.starting_balance ?? 10000);
-  const created = [];
+  // Insert sequentially to preserve deterministic EJ-xxxxxx ordering, but skip full re-hydration
+  let loadedCount = 0;
   for (const t of demoTrades) {
-    created.push(await createTrade(req, { ...t, is_demo: true }));
+    await createTrade(req, { ...t, is_demo: true }, { skipHydrate: true });
+    loadedCount += 1;
   }
-  return ok(res, { loaded_count: created.length }, undefined, 201);
+  return ok(res, { loaded_count: loadedCount }, undefined, 201);
 }));
 
 utilityRouter.delete('/demo/clear', asyncHandler(async (req, res) => {

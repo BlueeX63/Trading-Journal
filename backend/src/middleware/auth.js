@@ -1,8 +1,32 @@
+import crypto from 'node:crypto';
 import { config } from '../config/env.js';
 import { verifyToken } from '../utils/localAuth.js';
 import { readLocalDb } from '../db/localStore.js';
 import { getPublicSupabaseClient, getUserSupabaseClient } from '../db/supabaseClient.js';
+import { authTokenCache } from '../utils/cache.js';
 import { AppError } from '../utils/errors.js';
+
+const AUTH_CACHE_TTL_MS = 60 * 1000; // 60s cache avoids remote auth HTTP call on every request
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function getJwtExpMs(token) {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return typeof payload?.exp === 'number' ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+export function evictAuthToken(token) {
+  if (!token) return;
+  authTokenCache.delete(hashToken(token));
+}
 
 export async function requireAuth(req, res, next) {
   try {
@@ -18,16 +42,30 @@ export async function requireAuth(req, res, next) {
     }
 
     if (config.storageMode === 'supabase') {
-      const publicClient = getPublicSupabaseClient();
-      const { data, error } = await publicClient.auth.getUser(token);
-      if (error || !data?.user) {
+      const expMs = getJwtExpMs(token);
+      if (expMs !== null && expMs <= Date.now()) {
         return next(new AppError('Invalid or expired session token', 401));
       }
-      req.user = {
-        id: data.user.id,
-        email: data.user.email,
-        full_name: data.user.user_metadata?.full_name || data.user.email?.split('@')[0],
-      };
+
+      const cacheKey = hashToken(token);
+      let user = authTokenCache.get(cacheKey);
+
+      if (!user) {
+        const publicClient = getPublicSupabaseClient();
+        const { data, error } = await publicClient.auth.getUser(token);
+        if (error || !data?.user) {
+          return next(new AppError('Invalid or expired session token', 401));
+        }
+        user = {
+          id: data.user.id,
+          email: data.user.email,
+          full_name: data.user.user_metadata?.full_name || data.user.email?.split('@')[0],
+        };
+        const ttl = expMs !== null ? Math.min(AUTH_CACHE_TTL_MS, Math.max(0, expMs - Date.now() - 2000)) : AUTH_CACHE_TTL_MS;
+        authTokenCache.set(cacheKey, user, ttl);
+      }
+
+      req.user = user;
       req.accessToken = token;
       req.supabase = getUserSupabaseClient(token);
       return next();

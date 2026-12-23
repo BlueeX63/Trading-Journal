@@ -20,8 +20,10 @@ router.get('/', asyncHandler(async (req, res) => {
 
 router.get('/period-summary', asyncHandler(async (req, res) => {
   const { from, to } = req.query;
-  const settings = await getUserSettings(req);
-  const trades = await listRawTrades(req, { from, to });
+  const [settings, trades] = await Promise.all([
+    getUserSettings(req),
+    listRawTrades(req, { from, to }, { includeScreenshots: false }),
+  ]);
   const summary = buildPeriodReviewSummary(trades, settings?.starting_balance ?? 10000);
   return ok(res, { summary, trades });
 }));
